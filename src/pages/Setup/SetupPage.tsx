@@ -1,0 +1,447 @@
+import { useState, useCallback, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useDatasets, useDownloadDataset } from '../../api/datasets';
+import type { Dataset } from '../../api/datasets';
+import { useStartRun } from '../../api/runs';
+import { useAppStore } from '../../store/useAppStore';
+import { useWsStore } from '../../store/useWsStore';
+import type { JobProgress } from '../../store/useWsStore';
+import { PARAMS } from '../../config/params';
+import type { ParamConfig } from '../../config/params';
+import { apiPost } from '../../api/client';
+import './SetupPage.css';
+
+// ─── COLMAP stepper ───
+const COLMAP_STEPS = [
+  { key: 'extract_frames', label: 'Extract frames' },
+  { key: 'feature_extraction', label: 'Feature extraction' },
+  { key: 'feature_matching', label: 'Feature matching' },
+  { key: 'reconstruction', label: 'Sparse reconstruction' },
+  { key: 'convert_model', label: 'Convert model' },
+];
+
+function ColmapStepper({ jobId }: { jobId: string | null }) {
+  const job = useWsStore((s) => (jobId ? s.jobs[jobId] : null)) as JobProgress | null;
+
+  return (
+    <div className="colmap-stepper">
+      {COLMAP_STEPS.map((step) => {
+        let state: 'pending' | 'active' | 'complete' | 'error' = 'pending';
+        if (job) {
+          const stepIdx = COLMAP_STEPS.findIndex((s) => s.key === step.key);
+          const currentIdx = COLMAP_STEPS.findIndex((s) => s.key === job.step);
+          if (job.status === 'complete' || stepIdx < currentIdx) state = 'complete';
+          else if (stepIdx === currentIdx && job.status === 'error') state = 'error';
+          else if (stepIdx === currentIdx) state = 'active';
+        }
+
+        return (
+          <div key={step.key} className={`colmap-step ${state}`}>
+            <div className={`colmap-step-icon ${state}`}>
+              {state === 'pending' && '○'}
+              {state === 'active' && <span className="animate-spin">◐</span>}
+              {state === 'complete' && '✓'}
+              {state === 'error' && '✗'}
+            </div>
+            <span className="colmap-step-label">{step.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── Dataset panel ───
+function DatasetPanel() {
+  const { data: datasets, isLoading } = useDatasets();
+  const downloadMut = useDownloadDataset();
+  const selectedSource = useAppStore((s) => s.selectedSource);
+  const setSelectedSource = useAppStore((s) => s.setSelectedSource);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [downloadingJobs, setDownloadingJobs] = useState<Record<string, string>>({});
+
+  const handleDownload = async (ds: Dataset) => {
+    const result = await downloadMut.mutateAsync(ds.id);
+    setDownloadingJobs((prev) => ({ ...prev, [ds.id]: result.job_id }));
+  };
+
+  const handleSceneSelect = (ds: Dataset, scene: string) => {
+    const dirMap: Record<string, string> = {
+      mipnerf360: '360_v2',
+      mipnerf360_extra: '360_v2',
+      bilarf_data: 'bilarf',
+      zipnerf: 'zipnerf',
+    };
+    const base = dirMap[ds.id] || ds.id;
+    setSelectedSource({
+      datasetId: ds.id,
+      datasetName: ds.name,
+      scene,
+      sourcePath: `${base}/${scene}`,
+      type: ds.type,
+    });
+  };
+
+  if (isLoading) return <div className="text-muted">Loading datasets…</div>;
+
+  return (
+    <div className="dataset-list">
+      {(datasets || []).map((ds) => (
+        <div key={ds.id}>
+          <div
+            className={`dataset-row ${expandedId === ds.id ? 'expanded' : ''}`}
+            onClick={() => ds.available && setExpandedId(expandedId === ds.id ? null : ds.id)}
+          >
+            <div className="dataset-row-left">
+              <span className="dataset-name">{ds.name}</span>
+              <span className={`dataset-badge ${ds.available ? 'available' : 'unavailable'}`}>
+                {ds.available ? `${ds.scenes.length} scenes` : 'not downloaded'}
+              </span>
+            </div>
+            {!ds.available && (
+              <button
+                className="dataset-download-btn"
+                onClick={(e) => { e.stopPropagation(); handleDownload(ds); }}
+                disabled={!!downloadingJobs[ds.id]}
+              >
+                {downloadingJobs[ds.id] ? 'Downloading…' : 'Download'}
+              </button>
+            )}
+          </div>
+          {downloadingJobs[ds.id] && <DownloadProgress jobId={downloadingJobs[ds.id]} />}
+          {expandedId === ds.id && ds.available && (
+            <div className="scene-picker">
+              <div className="scene-pills">
+                {ds.scenes.map((scene) => (
+                  <button
+                    key={scene}
+                    className={`scene-pill ${selectedSource?.scene === scene && selectedSource?.datasetId === ds.id ? 'selected' : ''}`}
+                    onClick={() => handleSceneSelect(ds, scene)}
+                  >
+                    {scene}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DownloadProgress({ jobId }: { jobId: string }) {
+  const job = useWsStore((s) => s.jobs[jobId]) as JobProgress | undefined;
+  const pct = job?.percent ?? 0;
+
+  return (
+    <div className="dataset-download-progress">
+      <div className="dataset-download-progress-fill" style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+// ─── Upload panel ───
+function UploadPanel() {
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadedFile, setUploadedFile] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [colmapJobId, setColmapJobId] = useState<string | null>(null);
+  const [uploadId, setUploadId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const setSelectedSource = useAppStore((s) => s.setSelectedSource);
+  const colmapJob = useWsStore((s) => (colmapJobId ? s.jobs[colmapJobId] : null)) as JobProgress | null;
+
+  const handleFile = async (file: File) => {
+    setUploadedFile(file.name);
+    setIsUploading(true);
+    setUploadError(null);
+    setColmapJobId(null);
+    setUploadId(null);
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+      const result = await apiPost<{ job_id: string; upload_id: string }>('/api/upload', formData);
+      setColmapJobId(result.job_id);
+      setUploadId(result.upload_id);
+    } catch (e: any) {
+      console.error('Upload failed:', e);
+      setUploadError(e.message || 'Upload failed');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleClear = () => {
+    setUploadedFile(null);
+    setColmapJobId(null);
+    setUploadId(null);
+    setUploadError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // Auto-select as source when COLMAP completes
+  const didAutoSelect = useRef(false);
+  useEffect(() => {
+    if (colmapJob?.status === 'complete' && uploadId && !didAutoSelect.current) {
+      didAutoSelect.current = true;
+      setSelectedSource({
+        datasetId: `upload_${uploadId}`,
+        datasetName: uploadedFile || uploadId,
+        scene: uploadId,
+        sourcePath: `uploads/${uploadId}`,
+        type: 'upload',
+      });
+    }
+  }, [colmapJob?.status, uploadId, uploadedFile, setSelectedSource]);
+
+  const onDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  }, []);
+
+  return (
+    <div>
+      <div
+        className={`upload-zone ${dragOver ? 'drag-over' : ''} ${isUploading ? 'disabled' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={isUploading ? undefined : onDrop}
+        onClick={() => !isUploading && fileInputRef.current?.click()}
+        style={{ opacity: isUploading ? 0.5 : 1, cursor: isUploading ? 'not-allowed' : 'pointer' }}
+      >
+        <div className="upload-zone-icon">⬆</div>
+        <div className="upload-zone-text">Drop video file or click to browse</div>
+        <div className="upload-zone-hint">mp4 · mov · avi · mkv</div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".mp4,.mov,.avi,.mkv"
+          style={{ display: 'none' }}
+          onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+        />
+      </div>
+
+      {uploadedFile && (
+        <div className="upload-file-info" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>📎 {uploadedFile}</span>
+            {(!isUploading && (colmapJob?.status === 'error' || uploadError)) && (
+              <button 
+                onClick={handleClear} 
+                style={{ background: 'transparent', border: '1px solid currentColor', color: 'inherit', padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem' }}
+              >
+                Start over / Retry
+              </button>
+            )}
+          </div>
+          {isUploading && (
+            <div style={{ fontSize: '0.9em', color: '#666', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span className="animate-spin">◐</span> Uploading and initializing file... This may take a minute.
+            </div>
+          )}
+          {uploadError && <div style={{ color: 'red', fontSize: '0.9em' }}>Error: {uploadError}</div>}
+        </div>
+      )}
+
+      {colmapJobId && <ColmapStepper jobId={colmapJobId} />}
+    </div>
+  );
+}
+
+// ─── Params panel ───
+function ParamsPanel({
+  values,
+  onChange,
+}: {
+  values: Record<string, string | number | boolean>;
+  onChange: (key: string, value: string | number | boolean) => void;
+}) {
+  return (
+    <div className="params-list">
+      {PARAMS.map((param) => (
+        <ParamControl key={param.key} param={param} value={values[param.key]} onChange={onChange} />
+      ))}
+    </div>
+  );
+}
+
+function ParamControl({
+  param,
+  value,
+  onChange,
+}: {
+  param: ParamConfig;
+  value: string | number | boolean;
+  onChange: (key: string, value: string | number | boolean) => void;
+}) {
+  if (param.type === 'select') {
+    return (
+      <div className="param-group">
+        <div className="param-label">{param.label}</div>
+        <div className="pill-selector">
+          {param.options!.map((opt) => (
+            <button
+              key={opt.value}
+              className={`pill-option ${String(value) === opt.value ? 'selected' : ''}`}
+              onClick={() => onChange(param.key, opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <div className="param-description">{param.description}</div>
+      </div>
+    );
+  }
+
+  if (param.type === 'toggle') {
+    return (
+      <div className="param-group">
+        <div
+          className="toggle-switch"
+          onClick={() => onChange(param.key, !value)}
+        >
+          <div className={`toggle-track ${value ? 'on' : ''}`}>
+            <div className="toggle-thumb" />
+          </div>
+          <span className="toggle-label-text">{param.label}</span>
+        </div>
+        <div className="param-description">{param.description}</div>
+      </div>
+    );
+  }
+
+  // number
+  return (
+    <div className="param-group">
+      <div className="param-label">{param.label}</div>
+      <input
+        type="number"
+        value={value as number}
+        min={param.min}
+        max={param.max}
+        step={param.step}
+        onChange={(e) => onChange(param.key, Number(e.target.value))}
+      />
+      <div className="param-description">{param.description}</div>
+    </div>
+  );
+}
+
+// ─── Main Setup Page ───
+export function SetupPage() {
+  const navigate = useNavigate();
+  const selectedSource = useAppStore((s) => s.selectedSource);
+  const setSelectedSource = useAppStore((s) => s.setSelectedSource);
+  const setActiveRunId = useAppStore((s) => s.setActiveRunId);
+  const startRun = useStartRun();
+  const [showUpload, setShowUpload] = useState(false);
+
+  const [paramValues, setParamValues] = useState<Record<string, string | number | boolean>>(() => {
+    const init: Record<string, string | number | boolean> = {};
+    PARAMS.forEach((p) => { init[p.key] = p.default; });
+    return init;
+  });
+
+  const handleParamChange = (key: string, value: string | number | boolean) => {
+    setParamValues((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleStart = async () => {
+    if (!selectedSource) return;
+
+    try {
+      const result = await startRun.mutateAsync({
+        source_path: selectedSource.sourcePath,
+        scene: '',
+        optimizer_type: String(paramValues.optimizer_type),
+        densification_strategy: String(paramValues.densification_strategy),
+        cauchy_activation: Boolean(paramValues.cauchy_activation),
+        cauchy_loss: Boolean(paramValues.cauchy_loss),
+        entropy_reg: Boolean(paramValues.entropy_reg),
+        iterations: Number(paramValues.iterations),
+        sh_degree: Number(paramValues.sh_degree),
+        white_background: Boolean(paramValues.white_background),
+      });
+      setActiveRunId(result.run_id);
+      navigate('/runs');
+    } catch (e) {
+      console.error('Failed to start run:', e);
+    }
+  };
+
+  return (
+    <div className="setup-page">
+      {/* LEFT: Source */}
+      <div className="setup-source">
+        <div className="setup-source-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Datasets</span>
+          <button 
+            onClick={() => setShowUpload(!showUpload)}
+            style={{ 
+              padding: '6px 14px', 
+              borderRadius: '20px', 
+              background: showUpload ? '#444' : '#3b82f6', 
+              color: '#fff', 
+              border: 'none', 
+              cursor: 'pointer', 
+              display: 'flex', 
+              alignItems: 'center', 
+              fontSize: '0.9rem', 
+              fontWeight: 600,
+              boxShadow: '0 2px 4px rgba(0,0,0,0.2)',
+              transition: 'background 0.2s'
+            }}
+            title={showUpload ? "Collapse upload panel" : "Upload new video dataset"}
+          >
+            {showUpload ? 'Close' : '+ Upload video'}
+          </button>
+        </div>
+
+        {showUpload && (
+          <div style={{ marginBottom: '16px' }}>
+            <UploadPanel />
+          </div>
+        )}
+        
+        <DatasetPanel />
+
+        {selectedSource && (
+          <div className="selected-source-strip">
+            <div className="selected-source-bar">
+              <div>
+                <span className="selected-source-label">Source:</span>
+                <span className="selected-source-value">
+                  {selectedSource.datasetName} / {selectedSource.scene}
+                </span>
+              </div>
+              <button className="selected-source-clear" onClick={() => setSelectedSource(null)}>
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* RIGHT: Params */}
+      <div className="setup-params">
+        <div className="setup-params-header">Parameters</div>
+        <ParamsPanel values={paramValues} onChange={handleParamChange} />
+
+        <div className="start-training-section">
+          <button
+            className="start-training-btn"
+            disabled={!selectedSource || startRun.isPending}
+            onClick={handleStart}
+          >
+            {startRun.isPending ? 'Starting…' : 'Start training →'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

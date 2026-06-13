@@ -18,18 +18,32 @@ export default defineConfig({
         target: 'http://localhost:8765',
         changeOrigin: true,
       },
+      '/datasets': {
+        target: 'http://localhost:8765',
+        changeOrigin: true,
+      },
+      '/uploads': {
+        target: 'http://localhost:8765',
+        changeOrigin: true,
+      },
+      // Viser Assets Proxy
+      '/assets': {
+        target: 'http://localhost:8081',
+        changeOrigin: true,
+      },
       // Viser HTML Proxy
       '/viewer': {
         target: 'http://localhost:8081',
         changeOrigin: true,
-        rewrite: (path: string) => path.replace(/^\/viewer/, ''),
+        ws: true,
+        rewrite: (path: string) => path.replace(/^\/viewer/, '/'),
       },
       // Viser WebSocket Proxy
       '/viewer_ws': {
         target: 'ws://localhost:8081',
         changeOrigin: true,
         ws: true,
-        rewrite: (path: string) => path.replace(/^\/viewer_ws/, ''),
+        rewrite: (path: string) => path.replace(/^\/viewer_ws/, '/'),
       },
     },
   },

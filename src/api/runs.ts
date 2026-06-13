@@ -2,6 +2,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { apiFetch, apiPost } from './client';
 
 export interface RunParams {
+  name?: string;
   source_path: string;
   scene: string;
   optimizer_type: string;

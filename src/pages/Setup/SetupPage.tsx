@@ -8,7 +8,7 @@ import { useWsStore } from '../../store/useWsStore';
 import type { JobProgress } from '../../store/useWsStore';
 import { PARAMS } from '../../config/params';
 import type { ParamConfig } from '../../config/params';
-import { apiPost } from '../../api/client';
+
 import './SetupPage.css';
 
 // ─── COLMAP stepper ───
@@ -72,13 +72,18 @@ function DatasetPanel() {
       bilarf_data: 'bilarf',
       zipnerf: 'zipnerf',
     };
-    const base = dirMap[ds.id] || ds.id;
+    let base = dirMap[ds.id] || ds.id;
+    if (ds.type === 'upload') {
+      base = 'uploads';
+    }
     setSelectedSource({
       datasetId: ds.id,
       datasetName: ds.name,
       scene,
       sourcePath: `${base}/${scene}`,
       type: ds.type,
+      videoUrl: ds.video_url,
+      thumbnailUrl: ds.thumbnails?.[scene],
     });
   };
 
@@ -149,6 +154,8 @@ function UploadPanel() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [colmapJobId, setColmapJobId] = useState<string | null>(null);
   const [uploadId, setUploadId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStats, setUploadStats] = useState<{ elapsed: number; eta: number; speed: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const setSelectedSource = useAppStore((s) => s.setSelectedSource);
   const colmapJob = useWsStore((s) => (colmapJobId ? s.jobs[colmapJobId] : null)) as JobProgress | null;
@@ -156,21 +163,63 @@ function UploadPanel() {
   const handleFile = async (file: File) => {
     setUploadedFile(file.name);
     setIsUploading(true);
+    setUploadProgress(0);
+    setUploadStats({ elapsed: 0, eta: Infinity, speed: 0 });
     setUploadError(null);
     setColmapJobId(null);
     setUploadId(null);
+
     const formData = new FormData();
     formData.append('file', file);
-    try {
-      const result = await apiPost<{ job_id: string; upload_id: string }>('/api/upload', formData);
-      setColmapJobId(result.job_id);
-      setUploadId(result.upload_id);
-    } catch (e: any) {
-      console.error('Upload failed:', e);
-      setUploadError(e.message || 'Upload failed');
-    } finally {
+
+    const startTime = Date.now();
+    const xhr = new XMLHttpRequest();
+    const backendUrl = useAppStore.getState().backendUrl;
+    const targetUrl = backendUrl ? `${backendUrl}/api/upload` : '/api/upload';
+    
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        const percentComplete = (event.loaded / event.total) * 100;
+        setUploadProgress(percentComplete);
+        
+        const timeElapsed = (Date.now() - startTime) / 1000;
+        const uploadSpeed = timeElapsed > 0 ? event.loaded / timeElapsed : 0;
+        const timeRemaining = uploadSpeed > 0 ? (event.total - event.loaded) / uploadSpeed : Infinity;
+        
+        setUploadStats({
+          elapsed: timeElapsed,
+          eta: timeRemaining,
+          speed: uploadSpeed
+        });
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const result = JSON.parse(xhr.responseText);
+          setColmapJobId(result.job_id);
+          setUploadId(result.upload_id);
+        } catch (e: any) {
+          setUploadError('Invalid response from server');
+        }
+      } else {
+        setUploadError(`Upload failed: ${xhr.statusText}`);
+      }
       setIsUploading(false);
-    }
+      setUploadProgress(null);
+      setUploadStats(null);
+    };
+
+    xhr.onerror = () => {
+      setUploadError('Network error during upload');
+      setIsUploading(false);
+      setUploadProgress(null);
+      setUploadStats(null);
+    };
+
+    xhr.open('POST', targetUrl, true);
+    xhr.send(formData);
   };
 
   const handleClear = () => {
@@ -238,9 +287,26 @@ function UploadPanel() {
               </button>
             )}
           </div>
-          {isUploading && (
+          {isUploading && uploadProgress !== null && uploadStats !== null && (
+            <div style={{ fontSize: '0.9em', color: '#666', display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontWeight: 600 }}>Uploading... {uploadProgress.toFixed(1)}%</span>
+                <span style={{ fontSize: '0.85em' }}>
+                  {(uploadStats.speed / 1024 / 1024).toFixed(2)} MB/s
+                </span>
+              </div>
+              <div style={{ width: '100%', height: '6px', background: '#e0e0e0', borderRadius: '3px', overflow: 'hidden' }}>
+                <div style={{ width: `${uploadProgress}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s' }} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85em', color: '#888' }}>
+                <span>Elapsed: {Math.floor(uploadStats.elapsed)}s</span>
+                <span>ETA: {isFinite(uploadStats.eta) ? Math.ceil(uploadStats.eta) + 's' : '...'}</span>
+              </div>
+            </div>
+          )}
+          {isUploading && uploadProgress === null && (
             <div style={{ fontSize: '0.9em', color: '#666', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span className="animate-spin">◐</span> Uploading and initializing file... This may take a minute.
+              <span className="animate-spin">◐</span> Initializing file... This may take a minute.
             </div>
           )}
           {uploadError && <div style={{ color: 'red', fontSize: '0.9em' }}>Error: {uploadError}</div>}
@@ -356,6 +422,7 @@ export function SetupPage() {
 
     try {
       const result = await startRun.mutateAsync({
+        name: selectedSource.datasetName,
         source_path: selectedSource.sourcePath,
         scene: '',
         optimizer_type: String(paramValues.optimizer_type),
@@ -369,7 +436,8 @@ export function SetupPage() {
       });
       setActiveRunId(result.run_id);
       navigate('/runs');
-    } catch (e) {
+    } catch (e: any) {
+      alert(e.message || 'Failed to start run');
       console.error('Failed to start run:', e);
     }
   };
@@ -413,11 +481,34 @@ export function SetupPage() {
         {selectedSource && (
           <div className="selected-source-strip">
             <div className="selected-source-bar">
-              <div>
-                <span className="selected-source-label">Source:</span>
-                <span className="selected-source-value">
-                  {selectedSource.datasetName} / {selectedSource.scene}
-                </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                {(selectedSource.thumbnailUrl || selectedSource.videoUrl) && (
+                  <div style={{ height: '60px', width: '106px', borderRadius: '4px', background: '#000', overflow: 'hidden' }}>
+                    {selectedSource.videoUrl ? (
+                      <video 
+                        src={`${useAppStore.getState().backendUrl}${selectedSource.videoUrl}`} 
+                        poster={selectedSource.thumbnailUrl ? `${useAppStore.getState().backendUrl}${selectedSource.thumbnailUrl}` : undefined}
+                        autoPlay 
+                        loop 
+                        muted 
+                        playsInline
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
+                    ) : selectedSource.thumbnailUrl ? (
+                      <img 
+                        src={`${useAppStore.getState().backendUrl}${selectedSource.thumbnailUrl}`} 
+                        alt="Scene thumbnail" 
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
+                    ) : null}
+                  </div>
+                )}
+                <div>
+                  <div className="selected-source-label">Source:</div>
+                  <div className="selected-source-value">
+                    {selectedSource.datasetName} / {selectedSource.scene}
+                  </div>
+                </div>
               </div>
               <button className="selected-source-clear" onClick={() => setSelectedSource(null)}>
                 ×

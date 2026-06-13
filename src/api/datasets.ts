@@ -7,6 +7,8 @@ export interface Dataset {
   type: 'canonical' | 'upload';
   available: boolean;
   scenes: string[];
+  video_url?: string;
+  thumbnails?: Record<string, string>;
 }
 
 export function useDatasets() {

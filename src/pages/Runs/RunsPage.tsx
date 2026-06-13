@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useRuns, useRunRenders } from '../../api/runs';
 import type { Run } from '../../api/runs';
 import { useAppStore } from '../../store/useAppStore';
@@ -55,6 +55,28 @@ function ViewerFrame({ viewerUrl }: { viewerUrl: string }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewerState, setViewerState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [retryKey, setRetryKey] = useState(0);
+  const [backendReady, setBackendReady] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    const checkBackend = async () => {
+      try {
+        // Ping the viewer endpoint. If it returns 502, it will be res.ok = false
+        const res = await fetch(viewerUrl.split('?')[0]); 
+        if (res.ok) {
+          if (mounted) setBackendReady(true);
+        } else {
+          if (mounted) setTimeout(checkBackend, 2000);
+        }
+      } catch (err) {
+        if (mounted) setTimeout(checkBackend, 2000);
+      }
+    };
+    if (!backendReady) {
+      checkBackend();
+    }
+    return () => { mounted = false; };
+  }, [viewerUrl, backendReady, retryKey]);
 
   const handleLoad = useCallback(() => {
     setViewerState('loaded');
@@ -66,6 +88,7 @@ function ViewerFrame({ viewerUrl }: { viewerUrl: string }) {
 
   const handleRetry = useCallback(() => {
     setViewerState('loading');
+    setBackendReady(false);
     setRetryKey(k => k + 1);
   }, []);
 
@@ -87,11 +110,11 @@ function ViewerFrame({ viewerUrl }: { viewerUrl: string }) {
       <iframe
         ref={iframeRef}
         key={retryKey}
-        src={viewerUrl}
+        src={backendReady ? viewerUrl : 'about:blank'}
         title="3D Viewer"
         onLoad={handleLoad}
         onError={handleError}
-        style={{ opacity: viewerState === 'loaded' ? 1 : 0 }}
+        style={{ opacity: viewerState === 'loaded' && backendReady ? 1 : 0 }}
       />
     </>
   );
@@ -101,9 +124,31 @@ function ViewerFrame({ viewerUrl }: { viewerUrl: string }) {
 function ActiveRun() {
   const activeRunId = useAppStore((s) => s.activeRunId);
   const liveRun = useLiveRun(activeRunId);
+  const { data: runs } = useRuns();
+  const historicalRun = runs?.find(r => r.id === activeRunId);
   const backendUrl = useAppStore((s) => s.backendUrl);
   const [showRenders, setShowRenders] = useState(false);
   const [viewerExpanded, setViewerExpanded] = useState(false);
+  const [forceView, setForceView] = useState(false);
+  const [startingViewer, setStartingViewer] = useState(false);
+
+  const handleStartViewer = async () => {
+    try {
+      setStartingViewer(true);
+      const res = await fetch(`${backendUrl}/api/runs/${activeRunId}/view`, { method: 'POST' });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error || 'Failed to start viewer');
+        return;
+      }
+      // Wait a moment for the server to spin up
+      setTimeout(() => setForceView(true), 2000);
+    } catch (e) {
+      alert('Error connecting to backend: ' + e);
+    } finally {
+      setStartingViewer(false);
+    }
+  };
 
   if (!activeRunId) {
     return (
@@ -120,7 +165,7 @@ function ActiveRun() {
   const iteration = liveRun?.iteration ?? 0;
   const total = liveRun?.total ?? 1;
   const pct = total > 0 ? (iteration / total) * 100 : 0;
-  const status = liveRun?.status ?? 'running';
+  const status = liveRun?.status ?? historicalRun?.status ?? 'running';
 
   // Build proxy viewer URL that forces all 3D viewer traffic through port 5173.
   // We use Vite proxy for the HTML payload, and pass `?websocket=` so Viser 
@@ -133,6 +178,7 @@ function ActiveRun() {
       const wsServerString = `${wsProtocol}//${wsDomain}/viewer_ws`;
       
       // Load the Viser HTML from the proxy, and pass the explicit websocket endpoint
+      // Note: viser uses the 'server' query parameter to override the WS url
       return `/viewer/?websocket=${encodeURIComponent(wsServerString)}`;
     } catch {
       return '/viewer/';
@@ -170,19 +216,19 @@ function ActiveRun() {
 
           <div className="live-metrics">
             <MetricValue label="Loss" value={liveRun?.loss ?? null} />
-            <MetricValue label="PSNR" value={liveRun?.psnr ?? null} unit=" dB" />
+            <MetricValue label="PSNR" value={liveRun?.psnr ?? historicalRun?.metrics?.psnr ?? null} unit=" dB" />
             <MetricValue
               label="VRAM"
-              value={liveRun?.vram_mb ? liveRun.vram_mb / 1024 : null}
+              value={(liveRun?.vram_mb ? liveRun.vram_mb / 1024 : undefined) ?? historicalRun?.metrics?.gpu_mem_gb ?? null}
               unit=" GB"
             />
           </div>
 
-          {status === 'complete' && liveRun?.metrics && (
+          {status === 'complete' && (liveRun?.metrics || historicalRun?.metrics) && (
             <div className="live-metrics final-metrics">
-              <MetricValue label="Final PSNR" value={liveRun.metrics.psnr ?? null} unit=" dB" />
-              <MetricValue label="SSIM" value={liveRun.metrics.ssim ?? null} />
-              <MetricValue label="LPIPS" value={liveRun.metrics.lpips ?? null} />
+              <MetricValue label="Final PSNR" value={liveRun?.metrics?.psnr ?? historicalRun?.metrics?.psnr ?? null} unit=" dB" />
+              <MetricValue label="SSIM" value={liveRun?.metrics?.ssim ?? historicalRun?.metrics?.ssim ?? null} />
+              <MetricValue label="LPIPS" value={liveRun?.metrics?.lpips ?? historicalRun?.metrics?.lpips ?? null} />
             </div>
           )}
 
@@ -214,7 +260,14 @@ function ActiveRun() {
               </button>
             </div>
             <div className="viewer-frame-wrap">
-              {status !== 'error' ? (
+              {status === 'complete' && !forceView ? (
+                <div className="viewer-placeholder">
+                  <p style={{marginBottom: 10}}>Training complete. Interactive viewer is offline.</p>
+                  <button onClick={handleStartViewer} disabled={startingViewer} className="run-action-btn primary">
+                    {startingViewer ? 'Starting...' : 'Start 3D Viewer'}
+                  </button>
+                </div>
+              ) : status !== 'error' ? (
                 <ViewerFrame viewerUrl={viewerUrl} />
               ) : (
                 <div className="viewer-placeholder">
@@ -252,6 +305,17 @@ function ActiveRun() {
 function RunHistory() {
   const { data: runs, isLoading } = useRuns();
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const activeRunId = useAppStore((s) => s.activeRunId);
+  const setActiveRunId = useAppStore((s) => s.setActiveRunId);
+
+  useEffect(() => {
+    if (!activeRunId && runs) {
+      const running = runs.find((r) => r.status === 'running');
+      if (running) {
+        setActiveRunId(running.id);
+      }
+    }
+  }, [runs, activeRunId, setActiveRunId]);
 
   if (isLoading) return <div className="text-muted">Loading runs…</div>;
   if (!runs?.length) return null;
@@ -300,8 +364,8 @@ function RunHistoryRow({
 
   return (
     <>
-      <tr onClick={onToggle}>
-        <td><span className="run-id-cell">{run.id.slice(0, 8)}</span></td>
+      <tr onClick={() => { onToggle(); useAppStore.getState().setActiveRunId(run.id); }}>
+        <td><span className="run-id-cell">{run.id}</span></td>
         <td>{optimizer}</td>
         <td>{densification}</td>
         <td>{psnr ? psnr.toFixed(2) : '—'}</td>

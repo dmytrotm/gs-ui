@@ -6,6 +6,8 @@ interface SelectedSource {
   scene: string;
   sourcePath: string;
   type: 'canonical' | 'upload';
+  videoUrl?: string;
+  thumbnailUrl?: string;
 }
 
 interface AppState {

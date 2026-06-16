@@ -1,0 +1,130 @@
+/* ============================================
+   3D Gaussian Splatting — Design System v1.0
+   ============================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+:root {
+  /* ===== 1.1 Color Tokens ===== */
+
+  /* Background */
+  --bg:        #F5F5F3;
+  --surface:   #FFFFFF;
+  --surface-2: #F0F0EE;
+
+  /* Borders */
+  --border: #E2E2DE;
+
+  /* Text */
+  --text-primary:   #1A1A18;
+  --text-secondary: #6B6B67;
+  --text-muted:     #A8A8A4;
+
+  /* Accent */
+  --accent:        #3D8F80;
+  --accent-hover:  #2D7D6F;
+  --accent-light:  #EDF5F3;
+  --accent-subtle: rgba(61, 143, 128, 0.08);
+
+  /* Semantic */
+  --success-bg:     #F0FDF4;
+  --success-text:   #15803D;
+  --success-border: #BBF7D0;
+  --success-dot:    #22C55E;
+
+  --error-bg:     #FEF2F2;
+  --error-text:   #B91C1C;
+  --error-border: #FECACA;
+  --error-dot:    #EF4444;
+  --error-trace:  #7F1D1D;
+  --error-trace-bg: #FFF8F8;
+
+  /* Fonts */
+  --font-system: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono:   'IBM Plex Mono', monospace;
+
+  /* Typography Scale */
+  --text-xs:   11px;
+  --text-sm:   12.5px;
+  --text-base: 14px;
+  --text-md:   15px;
+
+  /* Border Radius Scale */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* Transitions */
+  --transition: 200ms ease;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-system);
+  font-size: var(--text-base);
+  color: var(--text-primary);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  line-height: 1.5;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* ===== Scrollbars ===== */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #D1D5DB; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #9CA3AF; }
+
+/* ===== Typography utilities ===== */
+.section-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+
+/* ===== Status Pill ===== */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 7px;
+  border-radius: 20px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.status-pill.running {
+  background: var(--success-bg);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
+}
+.status-pill.error {
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+}
+
+/* ===== Animations ===== */
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.3; }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}

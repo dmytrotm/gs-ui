@@ -57,12 +57,15 @@ function DatasetPanel() {
   const downloadMut = useDownloadDataset();
   const selectedSource = useAppStore((s) => s.selectedSource);
   const setSelectedSource = useAppStore((s) => s.setSelectedSource);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [downloadingJobs, setDownloadingJobs] = useState<Record<string, string>>({});
+  
+  const expandedId = useAppStore((s) => s.setupExpandedDatasetId);
+  const setExpandedId = useAppStore((s) => s.setSetupExpandedDatasetId);
+  const downloadingJobs = useAppStore((s) => s.setupDownloadingJobs);
+  const setDownloadingJobs = useAppStore((s) => s.setSetupDownloadingJobs);
 
   const handleDownload = async (ds: Dataset) => {
     const result = await downloadMut.mutateAsync(ds.id);
-    setDownloadingJobs((prev) => ({ ...prev, [ds.id]: result.job_id }));
+    setDownloadingJobs({ ...downloadingJobs, [ds.id]: result.job_id });
   };
 
   const handleSceneSelect = (ds: Dataset, scene: string) => {
@@ -94,24 +97,29 @@ function DatasetPanel() {
       {(datasets || []).map((ds) => (
         <div key={ds.id}>
           <div
-            className={`dataset-row ${expandedId === ds.id ? 'expanded' : ''}`}
+            className={`dataset-row ${expandedId === ds.id ? 'expanded' : ''} ${!ds.available ? 'unavailable' : ''}`}
             onClick={() => ds.available && setExpandedId(expandedId === ds.id ? null : ds.id)}
           >
-            <div className="dataset-row-left">
-              <span className="dataset-name">{ds.name}</span>
-              <span className={`dataset-badge ${ds.available ? 'available' : 'unavailable'}`}>
-                {ds.available ? `${ds.scenes.length} scenes` : 'not downloaded'}
-              </span>
+            <div className="dataset-row-header">
+              <div className="dataset-row-left">
+                <span className="dataset-chevron">
+                  {expandedId === ds.id ? 'v' : '>'}
+                </span>
+                <span className="dataset-name">{ds.name}</span>
+                {ds.available && (
+                  <span className="dataset-badge">{ds.scenes.length} scenes</span>
+                )}
+              </div>
+              {!ds.available && (
+                <button
+                  className="dataset-download-btn"
+                  onClick={(e) => { e.stopPropagation(); handleDownload(ds); }}
+                  disabled={!!downloadingJobs[ds.id]}
+                >
+                  {downloadingJobs[ds.id] ? '…' : '↓ Get'}
+                </button>
+              )}
             </div>
-            {!ds.available && (
-              <button
-                className="dataset-download-btn"
-                onClick={(e) => { e.stopPropagation(); handleDownload(ds); }}
-                disabled={!!downloadingJobs[ds.id]}
-              >
-                {downloadingJobs[ds.id] ? 'Downloading…' : 'Download'}
-              </button>
-            )}
           </div>
           {downloadingJobs[ds.id] && <DownloadProgress jobId={downloadingJobs[ds.id]} />}
           {expandedId === ds.id && ds.available && (
@@ -137,11 +145,17 @@ function DatasetPanel() {
 
 function DownloadProgress({ jobId }: { jobId: string }) {
   const job = useWsStore((s) => s.jobs[jobId]) as JobProgress | undefined;
-  const pct = job?.percent ?? 0;
+  const pct = typeof job?.percent === 'number' ? Math.round(job.percent) : 0;
 
   return (
-    <div className="dataset-download-progress">
-      <div className="dataset-download-progress-fill" style={{ width: `${pct}%` }} />
+    <div style={{ padding: '0 16px 8px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+        <span>Downloading...</span>
+        <span>{pct}%</span>
+      </div>
+      <div className="dataset-download-progress" style={{ margin: 0 }}>
+        <div className="dataset-download-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
     </div>
   );
 }
@@ -149,11 +163,14 @@ function DownloadProgress({ jobId }: { jobId: string }) {
 // ─── Upload panel ───
 function UploadPanel() {
   const [dragOver, setDragOver] = useState(false);
-  const [uploadedFile, setUploadedFile] = useState<string | null>(null);
+  const uploadedFile = useAppStore((s) => s.setupUploadedFile);
+  const setUploadedFile = useAppStore((s) => s.setSetupUploadedFile);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [colmapJobId, setColmapJobId] = useState<string | null>(null);
-  const [uploadId, setUploadId] = useState<string | null>(null);
+  const colmapJobId = useAppStore((s) => s.setupColmapJobId);
+  const setColmapJobId = useAppStore((s) => s.setSetupColmapJobId);
+  const uploadId = useAppStore((s) => s.setupUploadId);
+  const setUploadId = useAppStore((s) => s.setSetupUploadId);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStats, setUploadStats] = useState<{ elapsed: number; eta: number; speed: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -253,7 +270,7 @@ function UploadPanel() {
   }, []);
 
   return (
-    <div>
+    <div className="upload-btn-container">
       <div
         className={`upload-zone ${dragOver ? 'drag-over' : ''} ${isUploading ? 'disabled' : ''}`}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -262,9 +279,7 @@ function UploadPanel() {
         onClick={() => !isUploading && fileInputRef.current?.click()}
         style={{ opacity: isUploading ? 0.5 : 1, cursor: isUploading ? 'not-allowed' : 'pointer' }}
       >
-        <div className="upload-zone-icon">⬆</div>
-        <div className="upload-zone-text">Drop video file or click to browse</div>
-        <div className="upload-zone-hint">mp4 · mov · avi · mkv</div>
+        <div className="upload-zone-text">↑ Upload video</div>
         <input
           ref={fileInputRef}
           type="file"
@@ -295,7 +310,7 @@ function UploadPanel() {
                   {(uploadStats.speed / 1024 / 1024).toFixed(2)} MB/s
                 </span>
               </div>
-              <div style={{ width: '100%', height: '6px', background: '#e0e0e0', borderRadius: '3px', overflow: 'hidden' }}>
+              <div style={{ width: '100%', height: '3px', background: 'var(--surface-2)', borderRadius: '2px', overflow: 'hidden' }}>
                 <div style={{ width: `${uploadProgress}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s' }} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85em', color: '#888' }}>
@@ -326,9 +341,34 @@ function ParamsPanel({
   values: Record<string, string | number | boolean>;
   onChange: (key: string, value: string | number | boolean) => void;
 }) {
+  const mainParams = PARAMS.filter(p => !['cauchy_activation', 'cauchy_loss', 'entropy_reg'].includes(p.key));
+
   return (
     <div className="params-list">
-      {PARAMS.map((param) => (
+      {mainParams.map((param) => (
+        <ParamControl key={param.key} param={param} value={values[param.key]} onChange={onChange} />
+      ))}
+    </div>
+  );
+}
+
+function AdvancedRenderingPanel({
+  values,
+  onChange,
+}: {
+  values: Record<string, string | number | boolean>;
+  onChange: (key: string, value: string | number | boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const advParams = PARAMS.filter(p => ['cauchy_activation', 'cauchy_loss', 'entropy_reg'].includes(p.key));
+
+  return (
+    <div className={`advanced-rendering-card ${expanded ? 'expanded' : ''}`}>
+      <div className="advanced-rendering-title" onClick={() => setExpanded(!expanded)}>
+        <span>Advanced rendering</span>
+        <span className="advanced-rendering-chevron">{expanded ? 'v' : '>'}</span>
+      </div>
+      {expanded && advParams.map((param) => (
         <ParamControl key={param.key} param={param} value={values[param.key]} onChange={onChange} />
       ))}
     </div>
@@ -345,56 +385,83 @@ function ParamControl({
   onChange: (key: string, value: string | number | boolean) => void;
 }) {
   if (param.type === 'select') {
+    const selectedOpt = param.options?.find(o => String(value) === o.value);
     return (
-      <div className="param-group">
-        <div className="param-label">{param.label}</div>
-        <div className="pill-selector">
-          {param.options!.map((opt) => (
-            <button
-              key={opt.value}
-              className={`pill-option ${String(value) === opt.value ? 'selected' : ''}`}
-              onClick={() => onChange(param.key, opt.value)}
-            >
-              {opt.label}
-            </button>
-          ))}
+      <>
+        <div className="param-group">
+          <div className="param-label">{param.label}</div>
+          <div className={`pill-selector opt-${param.key}`}>
+            {param.options!.map((opt) => (
+              <button
+                key={opt.value}
+                className={`pill-option ${String(value) === opt.value ? 'selected' : ''}`}
+                onClick={() => onChange(param.key, opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="param-description">
+            {selectedOpt?.description || param.description}
+          </div>
         </div>
-        <div className="param-description">{param.description}</div>
-      </div>
+        <div className="param-divider" />
+      </>
     );
   }
 
   if (param.type === 'toggle') {
     return (
-      <div className="param-group">
-        <div
-          className="toggle-switch"
-          onClick={() => onChange(param.key, !value)}
-        >
-          <div className={`toggle-track ${value ? 'on' : ''}`}>
-            <div className="toggle-thumb" />
+      <>
+        <div className="param-group">
+          <div
+            className="toggle-switch"
+            onClick={() => onChange(param.key, !value)}
+          >
+            <div className={`toggle-track ${value ? 'on' : ''}`}>
+              <div className="toggle-thumb" />
+            </div>
+            <div className="toggle-content">
+              <span className="toggle-label-text">{param.label}</span>
+              <div className="param-description" style={{ marginTop: 0 }}>{param.description}</div>
+            </div>
           </div>
-          <span className="toggle-label-text">{param.label}</span>
         </div>
-        <div className="param-description">{param.description}</div>
-      </div>
+        <div className="param-divider" />
+      </>
     );
   }
 
   // number
   return (
-    <div className="param-group">
-      <div className="param-label">{param.label}</div>
-      <input
-        type="number"
-        value={value as number}
-        min={param.min}
-        max={param.max}
-        step={param.step}
-        onChange={(e) => onChange(param.key, Number(e.target.value))}
-      />
-      <div className="param-description">{param.description}</div>
-    </div>
+      <>
+        <div className="param-group">
+          <div className="param-label">{param.label}</div>
+          <div className="custom-number-input">
+            <button 
+              className="custom-number-btn" 
+              onClick={() => onChange(param.key, Math.max(param.min || 0, (value as number) - (param.step || 1)))}
+            >−</button>
+            <div className="custom-number-divider" />
+            <input
+              type="number"
+              className="custom-number-field"
+              value={value as number}
+              min={param.min}
+              max={param.max}
+              step={param.step}
+              onChange={(e) => onChange(param.key, Number(e.target.value))}
+            />
+            <div className="custom-number-divider" />
+            <button 
+              className="custom-number-btn" 
+              onClick={() => onChange(param.key, Math.min(param.max || Infinity, (value as number) + (param.step || 1)))}
+            >+</button>
+          </div>
+          <div className="param-description">{param.description}</div>
+        </div>
+        <div className="param-divider" />
+      </>
   );
 }
 
@@ -405,16 +472,18 @@ export function SetupPage() {
   const setSelectedSource = useAppStore((s) => s.setSelectedSource);
   const setActiveRunId = useAppStore((s) => s.setActiveRunId);
   const startRun = useStartRun();
-  const [showUpload, setShowUpload] = useState(false);
 
-  const [paramValues, setParamValues] = useState<Record<string, string | number | boolean>>(() => {
+  const setupParamValues = useAppStore((s) => s.setupParamValues);
+  const setSetupParamValues = useAppStore((s) => s.setSetupParamValues);
+
+  const paramValues = setupParamValues || (() => {
     const init: Record<string, string | number | boolean> = {};
     PARAMS.forEach((p) => { init[p.key] = p.default; });
     return init;
-  });
+  })();
 
   const handleParamChange = (key: string, value: string | number | boolean) => {
-    setParamValues((prev) => ({ ...prev, [key]: value }));
+    setSetupParamValues({ ...paramValues, [key]: value });
   };
 
   const handleStart = async () => {
@@ -446,84 +515,39 @@ export function SetupPage() {
     <div className="setup-page">
       {/* LEFT: Source */}
       <div className="setup-source">
-        <div className="setup-source-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="setup-source-header">
           <span>Datasets</span>
-          <button 
-            onClick={() => setShowUpload(!showUpload)}
-            style={{ 
-              padding: '6px 14px', 
-              borderRadius: '20px', 
-              background: showUpload ? '#444' : '#3b82f6', 
-              color: '#fff', 
-              border: 'none', 
-              cursor: 'pointer', 
-              display: 'flex', 
-              alignItems: 'center', 
-              fontSize: '0.9rem', 
-              fontWeight: 600,
-              boxShadow: '0 2px 4px rgba(0,0,0,0.2)',
-              transition: 'background 0.2s'
-            }}
-            title={showUpload ? "Collapse upload panel" : "Upload new video dataset"}
-          >
-            {showUpload ? 'Close' : '+ Upload video'}
-          </button>
         </div>
-
-        {showUpload && (
-          <div style={{ marginBottom: '16px' }}>
-            <UploadPanel />
-          </div>
-        )}
         
         <DatasetPanel />
 
+        <UploadPanel />
+
         {selectedSource && (
-          <div className="selected-source-strip">
-            <div className="selected-source-bar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                {(selectedSource.thumbnailUrl || selectedSource.videoUrl) && (
-                  <div style={{ height: '60px', width: '106px', borderRadius: '4px', background: '#000', overflow: 'hidden' }}>
-                    {selectedSource.videoUrl ? (
-                      <video 
-                        src={`${useAppStore.getState().backendUrl}${selectedSource.videoUrl}`} 
-                        poster={selectedSource.thumbnailUrl ? `${useAppStore.getState().backendUrl}${selectedSource.thumbnailUrl}` : undefined}
-                        autoPlay 
-                        loop 
-                        muted 
-                        playsInline
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      />
-                    ) : selectedSource.thumbnailUrl ? (
-                      <img 
-                        src={`${useAppStore.getState().backendUrl}${selectedSource.thumbnailUrl}`} 
-                        alt="Scene thumbnail" 
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      />
-                    ) : null}
-                  </div>
-                )}
-                <div>
-                  <div className="selected-source-label">Source:</div>
-                  <div className="selected-source-value">
-                    {selectedSource.datasetName} / {selectedSource.scene}
-                  </div>
-                </div>
-              </div>
-              <button className="selected-source-clear" onClick={() => setSelectedSource(null)}>
-                ×
-              </button>
+          <div className="selected-source-card">
+            <div className="selected-source-thumb">
+              {selectedSource.thumbnailUrl ? (
+                <img
+                  src={`${useAppStore.getState().backendUrl}${selectedSource.thumbnailUrl}`}
+                  alt="Scene thumbnail"
+                />
+              ) : (
+                '🌿'
+              )}
             </div>
+            <div className="selected-source-info">
+              <div className="selected-source-label">Selected</div>
+              <div className="selected-source-value">
+                {selectedSource.datasetName} / {selectedSource.scene}
+              </div>
+            </div>
+            <button className="selected-source-clear" onClick={() => setSelectedSource(null)}>
+              ✕
+            </button>
           </div>
         )}
-      </div>
 
-      {/* RIGHT: Params */}
-      <div className="setup-params">
-        <div className="setup-params-header">Parameters</div>
-        <ParamsPanel values={paramValues} onChange={handleParamChange} />
-
-        <div className="start-training-section">
+        <div className="start-area-wrapper">
           <button
             className="start-training-btn"
             disabled={!selectedSource || startRun.isPending}
@@ -531,7 +555,19 @@ export function SetupPage() {
           >
             {startRun.isPending ? 'Starting…' : 'Start training →'}
           </button>
+          <div className="start-training-hint">
+            {selectedSource 
+              ? `${selectedSource.datasetName} · ${selectedSource.scene} · ${Number(paramValues.iterations).toLocaleString()} iter`
+              : 'Select a dataset and scene to begin'}
+          </div>
         </div>
+      </div>
+
+      {/* RIGHT: Params */}
+      <div className="setup-params">
+        <div className="setup-params-header">Parameters</div>
+        <ParamsPanel values={paramValues} onChange={handleParamChange} />
+        <AdvancedRenderingPanel values={paramValues} onChange={handleParamChange} />
       </div>
     </div>
   );

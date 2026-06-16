@@ -22,6 +22,7 @@ export interface RunProgress {
   previewIter: number | null;
   metrics: Record<string, number>;
   error?: string;
+  error_message?: string;
 }
 
 interface WsState {

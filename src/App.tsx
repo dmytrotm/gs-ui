@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { SetupPage } from './pages/Setup/SetupPage';
 import { RunsPage } from './pages/Runs/RunsPage';
 import { useWebSocket } from './hooks/useWebSocket';
+import './styles/design-system.css';
 import './styles/global.css';
 
 const queryClient = new QueryClient({

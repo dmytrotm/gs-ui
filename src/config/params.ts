@@ -1,6 +1,7 @@
 export interface ParamOption {
   value: string;
   label: string;
+  description?: string;
 }
 
 export interface ParamConfig {
@@ -22,10 +23,10 @@ export const PARAMS: ParamConfig[] = [
     type: 'select',
     description: 'Gradient optimization algorithm for Gaussian parameters',
     options: [
-      { value: 'default', label: 'Adam (standard)' },
-      { value: 'sparse_adam', label: 'Sparse Adam (faster on large scenes)' },
-      { value: 'lion', label: 'Lion (EvoLved Sign Momentum - very memory efficient)' },
-      { value: 'approx_sln', label: 'ApproxSLN (Hessian-approximate)' },
+      { value: 'default', label: 'Adam', description: 'Standard Adam optimizer' },
+      { value: 'sparse_adam', label: 'Sparse Adam', description: 'Faster on large scenes' },
+      { value: 'lion', label: 'Lion', description: 'EvoLved Sign Momentum - very memory efficient' },
+      { value: 'approx_sln', label: 'ApproxSLN', description: 'Hessian-approximate' },
     ],
     default: 'default',
   },
@@ -33,11 +34,11 @@ export const PARAMS: ParamConfig[] = [
     key: 'densification_strategy',
     label: 'Densification',
     type: 'select',
-    description: 'Strategy for adding/removing Gaussian primitives during training',
+    description: 'Adaptive densification based on gradient thresholds',
     options: [
-      { value: 'default', label: 'Default' },
-      { value: 'mcmc', label: 'MCMC' },
-      { value: 'argp', label: 'ARGP' },
+      { value: 'default', label: 'Default', description: 'Adaptive densification based on gradient thresholds' },
+      { value: 'mcmc', label: 'MCMC', description: 'Markov Chain Monte Carlo densification' },
+      { value: 'argp', label: 'ARGP', description: 'Adaptive rasterization-guided pruning' },
     ],
     default: 'default',
   },

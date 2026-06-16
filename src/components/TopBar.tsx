@@ -14,7 +14,7 @@ export function TopBar() {
     <header className="topbar">
       <div className="topbar-left">
         <div className="topbar-title">
-          gaussian-splatting <span>/ ui</span>
+          3D Gaussian Splatting
         </div>
         <nav className="topbar-nav">
           <NavLink to="/setup" className={({ isActive }) => isActive ? 'active' : ''}>

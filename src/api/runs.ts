@@ -30,17 +30,19 @@ export function useRuns() {
   return useQuery<Run[]>({
     queryKey: ['runs'],
     queryFn: () => apiFetch<Run[]>('/api/runs'),
-    staleTime: 10000,
+    staleTime: 3000,
+    refetchInterval: 5000,
     refetchOnWindowFocus: false,
   });
 }
 
-export function useRun(id: string | null) {
+export function useRun(id: string | null, pollMs?: number) {
   return useQuery<Run>({
     queryKey: ['runs', id],
     queryFn: () => apiFetch<Run>(`/api/runs/${id}`),
     enabled: !!id,
-    staleTime: 5000,
+    staleTime: 3000,
+    refetchInterval: pollMs,
     refetchOnWindowFocus: false,
   });
 }
@@ -59,5 +61,19 @@ export function useStartRun() {
   return useMutation({
     mutationFn: (params: RunParams) =>
       apiPost<{ run_id: string; viewer_url: string | null }>('/api/runs', params),
+  });
+}
+
+export function useStartView() {
+  return useMutation({
+    mutationFn: (runId: string) =>
+      apiPost<{ ok: boolean; viewer_url: string | null }>(`/api/runs/${runId}/view`, {}),
+  });
+}
+
+export function useStopRun() {
+  return useMutation({
+    mutationFn: (runId: string) =>
+      apiPost<{ ok: boolean }>(`/api/runs/${runId}/stop`, {}),
   });
 }

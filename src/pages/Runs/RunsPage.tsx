@@ -1,415 +1,389 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
-import { useRuns, useRunRenders } from '../../api/runs';
+import { useState, useEffect } from 'react';
+import { useRuns, useRun, useStartView, useStopRun } from '../../api/runs';
 import type { Run } from '../../api/runs';
 import { useAppStore } from '../../store/useAppStore';
 import { useLiveRun } from '../../hooks/useLiveRun';
 import './RunsPage.css';
 
-// ─── Metric value ───
-function MetricValue({ label, value, unit }: { label: string; value: number | null; unit?: string }) {
-  return (
-    <div className="metric-item">
-      <span className="metric-label">{label}</span>
-      <span className="metric-value">
-        {value !== null && value !== undefined ? `${value.toFixed(4)}${unit || ''}` : '—'}
-      </span>
-    </div>
-  );
-}
+// ─── 3D Viewer iframe ───
+const VIEWER_TIMEOUT_MS = 300_000; // 5 min — give up if viser never starts
 
-// ─── Render gallery ───
-function RenderGallery({ runId }: { runId: string }) {
-  const { data } = useRunRenders(runId);
-  const backendUrl = useAppStore((s) => s.backendUrl);
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
-
-  if (!data?.renders?.length) {
-    return null;
-  }
-
-  return (
-    <div className="render-gallery">
-      <div className="render-gallery-label">Renders</div>
-      <div className="render-strip">
-        {data.renders.map((path, i) => (
-          <img
-            key={i}
-            src={`${backendUrl}${path}`}
-            className="render-thumb"
-            alt={`render ${i}`}
-            onClick={() => setLightboxSrc(`${backendUrl}${path}`)}
-          />
-        ))}
-      </div>
-      {lightboxSrc && (
-        <div className="lightbox-overlay" onClick={() => setLightboxSrc(null)}>
-          <img src={lightboxSrc} alt="full render" />
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Viewer iframe with loading/error handling ───
-function ViewerFrame({ viewerUrl }: { viewerUrl: string }) {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [viewerState, setViewerState] = useState<'loading' | 'loaded' | 'error'>('loading');
-  const [retryKey, setRetryKey] = useState(0);
-  const [backendReady, setBackendReady] = useState(false);
+function ViewerFrame({ src }: { src: string }) {
+  const [frameReady, setFrameReady] = useState(false);
+  const [viserUp, setViserUp] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
     let mounted = true;
-    const checkBackend = async () => {
+    const deadline = Date.now() + VIEWER_TIMEOUT_MS;
+
+    const poll = async () => {
+      if (!mounted) return;
+      if (Date.now() >= deadline) { setTimedOut(true); return; }
       try {
-        // Ping the viewer endpoint. If it returns 502, it will be res.ok = false
-        const res = await fetch(viewerUrl.split('?')[0]); 
-        if (res.ok) {
-          if (mounted) setBackendReady(true);
-        } else {
-          if (mounted) setTimeout(checkBackend, 2000);
-        }
-      } catch (err) {
-        if (mounted) setTimeout(checkBackend, 2000);
-      }
+        const r = await fetch('/viewer/');
+        if (r.ok && mounted) { setViserUp(true); return; }
+      } catch {}
+      if (mounted) setTimeout(poll, 3000);
     };
-    if (!backendReady) {
-      checkBackend();
-    }
+    poll();
     return () => { mounted = false; };
-  }, [viewerUrl, backendReady, retryKey]);
-
-  const handleLoad = useCallback(() => {
-    setViewerState('loaded');
-  }, []);
-
-  const handleError = useCallback(() => {
-    setViewerState('error');
-  }, []);
-
-  const handleRetry = useCallback(() => {
-    setViewerState('loading');
-    setBackendReady(false);
-    setRetryKey(k => k + 1);
-  }, []);
+  }, [src]);
 
   return (
-    <>
-      {viewerState === 'loading' && (
-        <div className="viewer-loading">
-          <div className="viewer-loading-spinner" />
-          <span>Connecting to 3D viewer…</span>
+    <div className="viewer-iframe-wrap">
+      {!viserUp && !timedOut && (
+        <div className="viewer-placeholder-half">
+          <span className="viewer-half-icon" style={{ opacity: 0.15 }}>◌</span>
+          <span className="viewer-half-text">3D viewer starting…</span>
         </div>
       )}
-      {viewerState === 'error' && (
-        <div className="viewer-error">
-          <div className="viewer-error-icon">⚠</div>
-          <div className="viewer-error-msg">Viewer not responding</div>
-          <button className="viewer-retry-btn" onClick={handleRetry}>Retry</button>
+      {!viserUp && timedOut && (
+        <div className="viewer-placeholder-half">
+          <span className="viewer-half-icon" style={{ opacity: 0.2 }}>○</span>
+          <span className="viewer-half-text">3D viewer unavailable{'\n'}for this run</span>
         </div>
       )}
-      <iframe
-        ref={iframeRef}
-        key={retryKey}
-        src={backendReady ? viewerUrl : 'about:blank'}
-        title="3D Viewer"
-        onLoad={handleLoad}
-        onError={handleError}
-        style={{ opacity: viewerState === 'loaded' && backendReady ? 1 : 0 }}
-      />
-    </>
+      {viserUp && !frameReady && (
+        <div className="viewer-placeholder-half">
+          <span className="viewer-half-icon" style={{ opacity: 0.15 }}>◌</span>
+          <span className="viewer-half-text">Loading viewer…</span>
+        </div>
+      )}
+      {viserUp && (
+        <iframe
+          key={src}
+          src={src}
+          title="3D Viewer"
+          className="viewer-iframe"
+          style={{ opacity: frameReady ? 1 : 0 }}
+          onLoad={() => setFrameReady(true)}
+        />
+      )}
+    </div>
   );
 }
 
-// ─── Active run section ───
-function ActiveRun() {
-  const activeRunId = useAppStore((s) => s.activeRunId);
-  const liveRun = useLiveRun(activeRunId);
-  const { data: runs } = useRuns();
-  const historicalRun = runs?.find(r => r.id === activeRunId);
-  const backendUrl = useAppStore((s) => s.backendUrl);
-  const [showRenders, setShowRenders] = useState(false);
-  const [viewerExpanded, setViewerExpanded] = useState(false);
-  const [forceView, setForceView] = useState(false);
-  const [startingViewer, setStartingViewer] = useState(false);
+// ─── Metric cell ───
+function MetricCell({ label, value }: { label: string; value: number | number[] | string | null }) {
+  const scalar = Array.isArray(value) ? (value.length > 0 ? value[value.length - 1] : null) : value;
+  const display =
+    scalar !== null && scalar !== undefined
+      ? typeof scalar === 'number' ? scalar.toFixed(4) : scalar
+      : '—';
+  return (
+    <div className="metric-cell">
+      <span className="metric-cell-label">{label}</span>
+      <span className={`metric-cell-value${display === '—' ? ' empty' : ''}`}>{display}</span>
+    </div>
+  );
+}
 
-  const handleStartViewer = async () => {
-    try {
-      setStartingViewer(true);
-      const res = await fetch(`${backendUrl}/api/runs/${activeRunId}/view`, { method: 'POST' });
-      if (!res.ok) {
-        const d = await res.json();
-        alert(d.error || 'Failed to start viewer');
-        return;
-      }
-      // Wait a moment for the server to spin up
-      setTimeout(() => setForceView(true), 2000);
-    } catch (e) {
-      alert('Error connecting to backend: ' + e);
-    } finally {
-      setStartingViewer(false);
-    }
+// ─── Active run card ───
+function ActiveRun({ run }: { run: Run | undefined }) {
+  const liveRun = useLiveRun(run?.id || null);
+  const { mutate: stopRun, isPending: stopping } = useStopRun();
+  const [stopConfirm, setStopConfirm] = useState(false);
+
+  if (!run) return null;
+
+  const runName = (run as any).name || run.id;
+  const total = liveRun?.total ?? (run.params?.iterations as number) ?? 30000;
+  const status = liveRun?.status ?? run?.status ?? 'running';
+  const isComplete = status === 'complete';
+  const isRunning = status === 'running';
+  const iteration = isComplete
+    ? total
+    : (liveRun?.iteration ?? run?.metrics?.iterations_completed ?? 0);
+  const pct = total > 0 ? (iteration / total) * 100 : 0;
+  const isError = status === 'error';
+  const errorMsg = liveRun?.error ?? (run as any).error ?? '';
+
+  const handleStop = () => {
+    if (!stopConfirm) { setStopConfirm(true); return; }
+    stopRun(run.id, { onSettled: () => setStopConfirm(false) });
   };
 
-  if (!activeRunId) {
-    return (
-      <div className="active-run">
-        <div className="empty-state">
-          <div className="empty-state-icon">◇</div>
-          <div className="empty-state-title">No active run</div>
-          <div className="empty-state-hint">Start a training run from the Setup page to see live progress and the 3D viewer.</div>
+  return (
+    <div className="run-card-wrap">
+      <div className="run-header">
+        <span className="run-name">
+          <span className="run-name-prefix">run/</span>
+          {runName}
+        </span>
+        <span className={`run-badge ${status}`}>
+          <span className={`run-badge-dot ${status}`} />
+          {status.toUpperCase()}
+        </span>
+        {isRunning && (
+          <button
+            className={`stop-run-btn${stopConfirm ? ' confirm' : ''}`}
+            onClick={handleStop}
+            disabled={stopping}
+            onBlur={() => setStopConfirm(false)}
+          >
+            {stopping ? 'Stopping…' : stopConfirm ? 'Confirm stop?' : '■ Stop'}
+          </button>
+        )}
+      </div>
+
+      <div className="progress-wrap">
+        <div className="progress-bar">
+          <div
+            className={`progress-fill${isError ? ' error' : ''}`}
+            style={{ width: `${Math.min(pct, 100)}%` }}
+          />
+        </div>
+        <div className="progress-label">
+          {iteration.toLocaleString()} / {total.toLocaleString()} iterations
         </div>
       </div>
-    );
-  }
 
-  const iteration = liveRun?.iteration ?? 0;
-  const total = liveRun?.total ?? 1;
-  const pct = total > 0 ? (iteration / total) * 100 : 0;
-  const status = liveRun?.status ?? historicalRun?.status ?? 'running';
+      <div className="metrics-row">
+        <MetricCell label="LOSS" value={liveRun?.loss ?? run?.metrics?.loss ?? null} />
+        <MetricCell label="PSNR" value={liveRun?.psnr ?? run?.metrics?.psnr ?? null} />
+        <MetricCell
+          label="VRAM"
+          value={
+            liveRun?.vram_mb != null
+              ? `${(liveRun.vram_mb / 1024).toFixed(1)} GB`
+              : run?.metrics?.vram ?? null
+          }
+        />
+      </div>
 
-  // Build proxy viewer URL that forces all 3D viewer traffic through port 5173.
-  // We use Vite proxy for the HTML payload, and pass `?websocket=` so Viser 
-  // routes its internal WebSocket engine securely through the proxy instead of 
-  // trying to reach port 8081 directly, resolving firewall connection timeouts.
-  const viewerUrl = (() => {
+      {isError && errorMsg && (
+        <div className="error-block">
+          <div className="error-block-title">RUNTIME ERROR</div>
+          <pre className="error-block-trace">{errorMsg}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Viewer panel ───
+function ViewerPanel({
+  run,
+  expanded,
+  onToggleExpand,
+  viewingRunId,
+  onStartView,
+  hasActiveTraining,
+}: {
+  run: Run | undefined;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  viewingRunId: string | null;
+  onStartView: (id: string) => void;
+  hasActiveTraining: boolean;
+}) {
+  const liveRun = useLiveRun(run?.id || null);
+  const backendUrl = useAppStore((s) => s.backendUrl);
+  const { mutate: startView, isPending: viewLoading } = useStartView();
+
+  const status = liveRun?.status ?? run?.status;
+  const isRunning = status === 'running';
+  const isError = status === 'error';
+  const isComplete = status === 'complete';
+  const isViewingThis = viewingRunId === run?.id;
+  const showViewer = isRunning || isViewingThis;
+
+  // Poll the run detail for previews every 5s while running
+  const { data: runDetail } = useRun(run?.id ?? null, isRunning ? 5000 : undefined);
+
+  // Latest preview: prefer WebSocket realtime, then REST
+  const wsPreview = liveRun?.previewUrl ?? null;
+  const apiPreviews = runDetail?.previews ?? run?.previews ?? [];
+  const latestPreview = wsPreview ?? (apiPreviews.length > 0 ? apiPreviews[apiPreviews.length - 1] : null);
+
+  const viewerSrc = (() => {
     try {
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsDomain = backendUrl ? new URL(backendUrl).host : window.location.host;
-      const wsServerString = `${wsProtocol}//${wsDomain}/viewer_ws`;
-      
-      // Load the Viser HTML from the proxy, and pass the explicit websocket endpoint
-      // Note: viser uses the 'server' query parameter to override the WS url
-      return `/viewer/?websocket=${encodeURIComponent(wsServerString)}`;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const host = backendUrl ? new URL(backendUrl).host : window.location.host;
+      return `/viewer/?websocket=${encodeURIComponent(`${proto}//${host}/viewer_ws`)}`;
     } catch {
       return '/viewer/';
     }
   })();
 
+  const handleView = () => {
+    if (!run) return;
+    startView(run.id, {
+      onSuccess: () => onStartView(run.id),
+    });
+  };
+
   return (
-    <div className="active-run">
-      <div className="active-run-header">
-        <div className="active-run-header-left">
-          <span className="active-run-title">run/{activeRunId}</span>
-          <span className={`active-run-status ${status}`}>
-            <span className={`status-indicator ${status}`} />
-            {status}
-          </span>
-        </div>
-        <div className="active-run-header-right">
-          {status === 'running' && (
-            <span className="active-run-pct">{Math.round(pct)}%</span>
-          )}
-        </div>
+    <div className={`runs-viewer-col${expanded ? ' expanded' : ''}`}>
+      <div className="viewer-header">
+        <span className="viewer-header-label">3D VIEWER</span>
+        <button
+          className="viewer-add-btn"
+          onClick={onToggleExpand}
+          title={expanded ? 'Collapse' : 'Expand'}
+        >
+          {expanded ? '×' : '+'}
+        </button>
       </div>
-
-      <div className={`active-run-body ${viewerExpanded ? 'viewer-expanded' : ''}`}>
-        {/* Left half */}
-        <div className="active-run-left">
-          <div className="progress-bar-container">
-            <div className="progress-bar-track">
-              <div className="progress-bar-fill" style={{ width: `${Math.min(pct, 100)}%` }} />
-            </div>
-            <div className="progress-bar-label">
-              {iteration.toLocaleString()} / {total.toLocaleString()}
-            </div>
-          </div>
-
-          <div className="live-metrics">
-            <MetricValue label="Loss" value={liveRun?.loss ?? null} />
-            <MetricValue label="PSNR" value={liveRun?.psnr ?? historicalRun?.metrics?.psnr ?? null} unit=" dB" />
-            <MetricValue
-              label="VRAM"
-              value={(liveRun?.vram_mb ? liveRun.vram_mb / 1024 : undefined) ?? historicalRun?.metrics?.gpu_mem_gb ?? null}
-              unit=" GB"
-            />
-          </div>
-
-          {status === 'complete' && (liveRun?.metrics || historicalRun?.metrics) && (
-            <div className="live-metrics final-metrics">
-              <MetricValue label="Final PSNR" value={liveRun?.metrics?.psnr ?? historicalRun?.metrics?.psnr ?? null} unit=" dB" />
-              <MetricValue label="SSIM" value={liveRun?.metrics?.ssim ?? historicalRun?.metrics?.ssim ?? null} />
-              <MetricValue label="LPIPS" value={liveRun?.metrics?.lpips ?? historicalRun?.metrics?.lpips ?? null} />
-            </div>
-          )}
-
-          {status === 'error' && liveRun?.error && (
-            <div className="run-error-banner">
-              <span className="run-error-label">Error</span>
-              <span className="run-error-text">{liveRun.error}</span>
-            </div>
-          )}
-
-          {status === 'complete' && (
-            <button className="view-renders-btn" onClick={() => setShowRenders(!showRenders)}>
-              {showRenders ? 'Hide renders' : 'View renders →'}
-            </button>
-          )}
-        </div>
-
-        {/* Right half */}
-        <div className="active-run-right">
-          <div className={`viewer-container ${viewerExpanded ? 'expanded' : ''}`}>
-            <div className="viewer-toolbar">
-              <span className="viewer-toolbar-label">3D Viewer</span>
+      <div className="viewer-body">
+        {/* Top half: viser iframe or status/action */}
+        <div className="viewer-half top">
+          {showViewer ? (
+            <ViewerFrame src={viewerSrc} key={viewingRunId ?? run?.id ?? 'training'} />
+          ) : isComplete && run ? (
+            <div className="viewer-placeholder-half">
+              <span className="viewer-half-icon" style={{ opacity: 0.25 }}>◈</span>
               <button
-                className="viewer-expand-btn"
-                onClick={() => setViewerExpanded(!viewerExpanded)}
-                title={viewerExpanded ? 'Collapse viewer' : 'Expand viewer'}
+                className="viewer-view-btn"
+                onClick={handleView}
+                disabled={viewLoading || hasActiveTraining}
+                title={hasActiveTraining ? 'Stop current training to view archived results' : undefined}
               >
-                {viewerExpanded ? '⊖' : '⊕'}
+                {viewLoading ? 'Starting…' : 'View in 3D'}
               </button>
-            </div>
-            <div className="viewer-frame-wrap">
-              {status === 'complete' && !forceView ? (
-                <div className="viewer-placeholder">
-                  <p style={{marginBottom: 10}}>Training complete. Interactive viewer is offline.</p>
-                  <button onClick={handleStartViewer} disabled={startingViewer} className="run-action-btn primary">
-                    {startingViewer ? 'Starting...' : 'Start 3D Viewer'}
-                  </button>
-                </div>
-              ) : status !== 'error' ? (
-                <ViewerFrame viewerUrl={viewerUrl} />
-              ) : (
-                <div className="viewer-placeholder">
-                  Viewer unavailable — run ended with error
-                </div>
+              {hasActiveTraining && (
+                <span className="viewer-half-text" style={{ marginTop: 6 }}>
+                  Training in progress
+                </span>
               )}
             </div>
-          </div>
+          ) : (
+            <div className="viewer-placeholder-half">
+              <span className="viewer-half-icon">○</span>
+              <span className="viewer-half-text">
+                {isError
+                  ? 'Viewer unavailable\nRun ended with error'
+                  : 'No run selected'}
+              </span>
+            </div>
+          )}
+        </div>
 
-          <div className="preview-container">
-            {liveRun?.previewUrl ? (
-              <>
-                <div className="preview-image-wrap">
-                  <img src={`${backendUrl}${liveRun.previewUrl}`} alt="preview" />
-                </div>
-                <div className="preview-caption">
-                  Preview at iteration {liveRun.previewIter?.toLocaleString()} / {total.toLocaleString()}
-                </div>
-              </>
-            ) : (
-              <div className="preview-placeholder">
-                {status === 'running' ? 'Waiting for first preview…' : 'No preview available'}
-              </div>
-            )}
-          </div>
+        {/* Bottom half: preview image */}
+        <div className="viewer-half">
+          {latestPreview ? (
+            <img
+              src={`${backendUrl}${latestPreview}`}
+              alt="Preview"
+              className="viewer-preview-img"
+            />
+          ) : (
+            <div className="viewer-placeholder-half">
+              <span className="viewer-half-icon">▭</span>
+              <span className="viewer-half-text">No preview available</span>
+            </div>
+          )}
         </div>
       </div>
-
-      {showRenders && <RenderGallery runId={activeRunId} />}
     </div>
   );
 }
 
-// ─── Run history ───
-function RunHistory() {
-  const { data: runs, isLoading } = useRuns();
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+// ─── History table ───
+function RunHistory({ runs }: { runs: Run[] }) {
   const activeRunId = useAppStore((s) => s.activeRunId);
   const setActiveRunId = useAppStore((s) => s.setActiveRunId);
 
-  useEffect(() => {
-    if (!activeRunId && runs) {
-      const running = runs.find((r) => r.status === 'running');
-      if (running) {
-        setActiveRunId(running.id);
-      }
-    }
-  }, [runs, activeRunId, setActiveRunId]);
-
-  if (isLoading) return <div className="text-muted">Loading runs…</div>;
-  if (!runs?.length) return null;
-
   return (
-    <div className="run-history">
-      <div className="run-history-header">History</div>
-      <table className="run-history-table">
-        <thead>
-          <tr>
-            <th>Run</th>
-            <th>Optimizer</th>
-            <th>Densification</th>
-            <th>PSNR</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((run) => (
-            <RunHistoryRow
-              key={run.id}
-              run={run}
-              isExpanded={expandedId === run.id}
-              onToggle={() => setExpandedId(expandedId === run.id ? null : run.id)}
-            />
-          ))}
-        </tbody>
-      </table>
+    <div className="history-wrap">
+      <div className="history-inner">
+        <div className="history-title">HISTORY</div>
+        <table className="history-table">
+          <thead>
+            <tr>
+              <th>RUN</th>
+              <th>OPTIMIZER</th>
+              <th>DENSIFICATION</th>
+              <th>PSNR</th>
+              <th>STATUS</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs.map((run) => {
+              const status = run.status || 'complete';
+              const name = (run as any).name || run.id;
+              const optimizer = run.params?.optimizer_type || 'Adam';
+              const densification = run.params?.densification_strategy || 'Default';
+              const psnr = run.metrics?.psnr ? run.metrics.psnr.toFixed(2) : '—';
+
+              return (
+                <tr
+                  key={run.id}
+                  className={activeRunId === run.id ? 'selected' : ''}
+                  onClick={() => setActiveRunId(run.id)}
+                >
+                  <td className="td-run-name">{name}</td>
+                  <td>{String(optimizer)}</td>
+                  <td>{String(densification)}</td>
+                  <td className="td-mono">{psnr}</td>
+                  <td>
+                    <span className={`table-status-pill ${status}`}>
+                      <span className="table-status-dot" />
+                      {status.charAt(0).toUpperCase() + status.slice(1)}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
-function RunHistoryRow({
-  run,
-  isExpanded,
-  onToggle,
-}: {
-  run: Run;
-  isExpanded: boolean;
-  onToggle: () => void;
-}) {
-  const psnr = run.metrics?.psnr;
-  const optimizer = run.params?.optimizer_type || '—';
-  const densification = run.params?.densification_strategy || '—';
-  const status = run.status || 'complete';
-
-  return (
-    <>
-      <tr onClick={() => { onToggle(); useAppStore.getState().setActiveRunId(run.id); }}>
-        <td><span className="run-id-cell">{run.id}</span></td>
-        <td>{optimizer}</td>
-        <td>{densification}</td>
-        <td>{psnr ? psnr.toFixed(2) : '—'}</td>
-        <td><span className={`status-pill ${status}`}>{status}</span></td>
-      </tr>
-      {isExpanded && (
-        <tr>
-          <td colSpan={5} style={{ padding: 0 }}>
-            <div className="run-expanded">
-              <div className="run-expanded-metrics">
-                <MetricValue label="PSNR" value={run.metrics?.psnr ?? null} unit=" dB" />
-                <MetricValue label="SSIM" value={run.metrics?.ssim ?? null} />
-                <MetricValue label="LPIPS" value={run.metrics?.lpips ?? null} />
-              </div>
-              {run.error && (
-                <div className="run-error-msg" style={{ color: 'var(--red)', padding: '12px 16px', background: 'var(--red-dim)' }}>
-                  <strong>Error: </strong> {run.error}
-                </div>
-              )}
-              {run.params && (
-                <div className="params-summary">
-                  {Object.entries(run.params).filter(([k]) => k !== 'cfg_args').map(([key, val]) => (
-                    <div key={key} className="param-summary-item">
-                      <span className="param-summary-key">{key}:</span>
-                      <span className="param-summary-val">{String(val)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <RenderGallery runId={run.id} />
-            </div>
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}
-
-// ─── Main Runs Page ───
+// ─── Main ───
 export function RunsPage() {
+  const { data: runs, isLoading } = useRuns();
+  const activeRunId = useAppStore((s) => s.activeRunId);
+  const setActiveRunId = useAppStore((s) => s.setActiveRunId);
+  const [viewerExpanded, setViewerExpanded] = useState(false);
+  const [viewingRunId, setViewingRunId] = useState<string | null>(null);
+
+  // Always auto-select a running run; fall back to first run if nothing selected
+  useEffect(() => {
+    if (!runs || runs.length === 0) return;
+    const running = runs.find((r) => r.status === 'running');
+    if (running) {
+      setActiveRunId(running.id);
+    } else if (!activeRunId) {
+      setActiveRunId(runs[0].id);
+    }
+  }, [runs, activeRunId, setActiveRunId]);
+
+  // Clear viewingRunId when active run changes or training starts
+  useEffect(() => {
+    setViewingRunId(null);
+  }, [activeRunId]);
+
+  const activeRun = runs?.find((r) => r.id === activeRunId);
+  const hasActiveTraining = runs?.some((r) => r.status === 'running') ?? false;
+
   return (
     <div className="runs-page">
-      <ActiveRun />
-      <RunHistory />
+      <div className={`runs-top${viewerExpanded ? ' viewer-expanded' : ''}`}>
+        <div className="runs-main-col">
+          {isLoading ? (
+            <div className="runs-loading">Loading runs…</div>
+          ) : runs?.length ? (
+            <ActiveRun run={activeRun} />
+          ) : (
+            <div className="runs-loading">No runs yet. Start training on the Setup tab.</div>
+          )}
+        </div>
+
+        <ViewerPanel
+          run={activeRun}
+          expanded={viewerExpanded}
+          onToggleExpand={() => setViewerExpanded((v) => !v)}
+          viewingRunId={viewingRunId}
+          onStartView={(id) => setViewingRunId(id)}
+          hasActiveTraining={hasActiveTraining}
+        />
+      </div>
+
+      {!isLoading && runs?.length ? <RunHistory runs={runs} /> : null}
     </div>
   );
 }
